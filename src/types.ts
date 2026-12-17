@@ -13,9 +13,12 @@ export interface Repo {
 	forkCount: number;
 }
 
-export interface Library {
+export interface Account {
+	id: number;
 	login: string;
 	avatar: string;
+}
+export interface Library extends Account {
 	syncedAt: string;
 	repos: Repo[];
 }

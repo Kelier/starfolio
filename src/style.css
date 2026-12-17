@@ -1065,3 +1065,77 @@ article footer {
 		scroll-margin-top: 84px;
 	}
 }
+.sign-in {
+	font-size: 14px;
+	font-weight: 550;
+	gap: 8px !important;
+	min-height: 40px;
+}
+.sign-in b,
+.mobile-leave {
+	display: none;
+}
+.sample {
+	color: var(--deep);
+	background: var(--tint);
+	padding: 4px 10px;
+	border-radius: 7px;
+	font-size: 12px;
+}
+.account {
+	padding-inline: 16px;
+	gap: 8px;
+}
+.account > div {
+	min-width: 0;
+	overflow: hidden;
+	margin-right: auto;
+}
+.account > div b {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.account .sf-button {
+	flex: none;
+	padding: 0 5px;
+	margin-left: 0;
+}
+.account .orbit {
+	font-size: 26px;
+}
+.welcome .orbit {
+	font-size: 58px;
+}
+.welcome .leave {
+	width: auto;
+}
+@media (max-width: 930px) {
+	.mobile-leave:not(:empty) {
+		display: flex;
+	}
+	.mobile-leave .sf-button {
+		padding: 0 3px;
+	}
+	.sample {
+		display: none;
+	}
+}
+@media (max-width: 700px) {
+	.sign-in span {
+		display: none;
+	}
+	.sign-in b {
+		display: block;
+		font-weight: 500;
+	}
+	.sign-in.sf-button {
+		padding: 0 9px;
+	}
+	.mobile-brand {
+		display: none;
+	}
+	.search {
+		min-width: 0;
+	}
+}

@@ -1,5 +1,7 @@
 import { Button, Select } from "./ui";
-import { fetchStars } from "./github";
+import { demoLibrary, DEMO_MARKS } from "./demo";
+import { Github, LogOut } from "lucide-react";
+import { fetchStars, session, SignedOut } from "./github";
 import "./theme.css";
 import {
 	Search,
@@ -30,32 +32,13 @@ import {
 	type Mark,
 	type Marks,
 } from "./catalog";
-import type { Library } from "./types";
+import type { Account, Library } from "./types";
 import "./style.css";
 
 const PAGE = 36;
 const SECTIONS = { 全部收藏: Grid, "近 7 天收藏": Clock, 稍后看: Bookmark, 已回顾: Done };
 const ORDER = ["最近收藏", "最近推送", "最多 Star", "最早收藏"];
 
-const CACHE = "kelier:public-stars:v1";
-
-/** 选择较新的公开快照。 */
-async function load(): Promise<Library | null> {
-	let local: Library | null = null;
-	try {
-		local = JSON.parse(localStorage.getItem(CACHE) || "null");
-	} catch {
-		/* 损坏的缓存由部署快照替代。 */
-	}
-	try {
-		const response = await fetch("/library.json");
-		if (!response.ok) return local;
-		const built: Library = await response.json();
-		return local && local.syncedAt > built.syncedAt ? local : built;
-	} catch {
-		return local;
-	}
-}
 /** 选项按出现频次排列。 */
 function options(title: string, values: string[]) {
 	const groups = Object.groupBy(values, (s) => s);
@@ -67,124 +50,225 @@ function options(title: string, values: string[]) {
 	];
 }
 
-/** 应用入口。失败或取消同步时保留当前可用结果。 */
+const AUTH_MESSAGES: Record<string, string> = {
+	cancelled: "已取消 GitHub 授权，可以继续浏览示例。",
+	failed: "GitHub 授权未完成，请重试。",
+	expired: "授权已过期，请重新登录。",
+	setup: "GitHub 登录正在配置中，暂时可以浏览示例。",
+};
+const DEMO = demoLibrary();
+
+/** 页面首次加载、跨标签登录和从浏览器缓存返回时重新确认会话。 */
 function App() {
-	const [library, setLibrary] = useState<Library | null>();
-	const [error, setError] = useState("");
+	const [account, setAccount] = useState<Account | null | undefined>();
+	const [library, setLibrary] = useState<Library | null>(null);
+	const [progress, setProgress] = useState("");
+	const [error, setError] = useState(
+		AUTH_MESSAGES[new URLSearchParams(location.search).get("auth") || ""] || "",
+	);
 	const [success, setSuccess] = useState(false);
+	const controller = useRef<AbortController | null>(null);
+	const current = useRef<number | null>(null);
+	const revision = useRef(0);
 	useEffect(() => {
 		if (!success) return;
-		const timer = setTimeout(() => setSuccess(false), 3500);
+		const timer = setTimeout(() => setSuccess(false), 3000);
 		return () => clearTimeout(timer);
 	}, [success]);
-	const [progress, setProgress] = useState("");
-	const controller = useRef<AbortController | null>(null);
-	useEffect(() => {
-		void (async () => {
-			try {
-				setLibrary(await load());
-			} catch {
-				setError("读取本地收藏失败，请检查服务后重试。");
-				setLibrary(null);
-			}
-		})();
-	}, []);
-	/** 串行同步，防止连续点击导致重复请求。 */
-	async function refresh() {
+
+	/** 切换账号时立即丢弃旧列表和未完成的同步。 */
+	function clear() {
+		controller.current?.abort();
+		controller.current = null;
+		current.current = null;
+		setAccount(null);
+		setLibrary(null);
+		setProgress("");
+		setSuccess(false);
+	}
+
+	/** 每轮只接受当前账号的完整同步结果。 */
+	async function refresh(user: Account) {
 		if (controller.current) {
 			controller.current.abort();
 			return;
 		}
 		const task = new AbortController();
 		controller.current = task;
-		setSuccess(false);
-		setProgress("准备同步");
+		setProgress("正在读取");
 		setError("");
+		setSuccess(false);
 		try {
-			const next = await fetchStars(task.signal, setProgress);
-			try {
-				localStorage.setItem(CACHE, JSON.stringify(next));
-			} catch {
-				localStorage.removeItem(CACHE);
-			}
+			const next = await fetchStars(user, task.signal, (text) => {
+				if (controller.current === task) setProgress(text);
+			});
+			if (controller.current !== task) return;
 			setLibrary(next);
 			setSuccess(true);
-		} catch {
-			setError(
-				task.signal.aborted
-					? "同步已取消，保留原有收藏。"
-					: "同步失败，请检查网络或等待 GitHub 请求额度恢复后重试。",
-			);
+		} catch (err) {
+			if (controller.current !== task) return;
+			if (err instanceof SignedOut) {
+				clear();
+				setError("登录状态已变更，请重新登录。");
+			} else
+				setError(task.signal.aborted ? "已取消同步。" : "读取收藏失败，请检查网络或 GitHub 授权并重试。");
 		} finally {
-			controller.current = null;
-			setProgress("");
+			if (controller.current === task) {
+				controller.current = null;
+				setProgress("");
+			}
 		}
 	}
-	const notice = success ? (
-		<div className="undo" role="status">
-			<Done />
-			已同步 {library?.repos.length.toLocaleString()} 个仓库
+
+	/** 只有服务端确认过的账号才可以触发收藏加载。 */
+	async function check() {
+		const version = ++revision.current;
+		try {
+			const user = await session();
+			if (version !== revision.current) return;
+			if (!user) {
+				clear();
+				return;
+			}
+			if (current.current === user.id) return;
+			clear();
+			current.current = user.id;
+			setAccount(user);
+			await refresh(user);
+		} catch {
+			if (version !== revision.current) return;
+			clear();
+			setError("暂时无法确认登录状态，请稍后重试。");
+		}
+	}
+	useEffect(() => {
+		if (location.search.includes("auth=")) history.replaceState(null, "", location.pathname);
+		const visible = () => {
+			if (!document.hidden) void check();
+		};
+		const restore = (e: PageTransitionEvent) => {
+			if (e.persisted) void check();
+		};
+		const changed = (e: StorageEvent) => {
+			if (e.key === "starfolio:logout") {
+				revision.current++;
+				clear();
+			}
+		};
+		void check();
+		document.addEventListener("visibilitychange", visible);
+		window.addEventListener("pageshow", restore);
+		window.addEventListener("storage", changed);
+		const timer = setInterval(visible, 300000);
+		return () => {
+			clearInterval(timer);
+			document.removeEventListener("visibilitychange", visible);
+			window.removeEventListener("pageshow", restore);
+			window.removeEventListener("storage", changed);
+		};
+	}, []);
+	/** 退出时取消请求并通知其他同源页面。 */
+	async function logout() {
+		revision.current++;
+		clear();
+		setError("");
+		try {
+			const response = await fetch("/api/logout", { method: "POST", headers: { "X-Starfolio": "logout" } });
+			if (!response.ok) throw new Error();
+			localStorage.setItem("starfolio:logout", String(Date.now()));
+		} catch {
+			setError("退出未完成，请检查网络后重试。");
+		}
+	}
+	const leave = (
+		<Button className="leave" variant="plain" aria-label="退出登录" title="退出登录" onClick={logout}>
+			<LogOut />
+		</Button>
+	);
+	const control = account ? (
+		<Button
+			className="sync"
+			aria-label={progress ? "取消同步" : "同步 GitHub"}
+			variant="outline"
+			onClick={() => refresh(account)}
+			leadingIcon={progress ? <Close /> : <Refresh />}
+		>
+			<span>{progress ? "取消" : "同步"}</span>
+		</Button>
+	) : (
+		<a href="/api/login" className="sf-button inverse sign-in" aria-label="用 GitHub 登录">
+			<Github />
+			<span>用 GitHub 登录</span>
+			<b>登录</b>
+		</a>
+	);
+	const notice = error ? (
+		<div role="alert">
+			{error}
+			<Button
+				size="xs"
+				onClick={() => (error.startsWith("退出") ? logout() : account ? refresh(account) : check())}
+			>
+				重试
+			</Button>
+			<Button size="xs" variant="plain" aria-label="关闭提示" onClick={() => setError("")}>
+				<Close />
+			</Button>
 		</div>
 	) : progress ? (
 		<div className="sync-status" role="status">
 			正在同步 GitHub · {progress}
 		</div>
-	) : (
-		error && (
-			<div role="alert">
-				{error}
-				<Button size="xs" onClick={refresh}>
-					重试
-				</Button>
-				<Button size="xs" variant="plain" onClick={() => setError("")} aria-label="关闭提示">
-					<Close />
-				</Button>
-			</div>
-		)
-	);
-	const control = (
-		<Button
-			className={progress ? "sync running" : "sync"}
-			aria-label={progress ? "取消同步" : "同步 GitHub"}
-			variant="outline"
-			size="s"
-			onClick={refresh}
-			leadingIcon={progress ? <Close /> : <Refresh />}
-		>
-			<span>{progress ? "取消 " + progress : "同步"}</span>
-		</Button>
-	);
-	if (!library)
+	) : success && library ? (
+		<div className="undo" role="status">
+			<Done />
+			已同步 {library.repos.length} 个仓库
+		</div>
+	) : null;
+	if (account === undefined || (account && !library))
 		return (
 			<main className="welcome">
 				<Emblem />
 				<h1>Starfolio</h1>
-				{notice}
-				{library === undefined ? (
-					"正在读取收藏…"
-				) : (
+				{account ? (
 					<>
-						<p>从 GitHub 同步 Kelier 的公开 Star</p>
+						<p>@{account.login} 的 GitHub 收藏</p>
+						{notice}
 						{control}
+						{leave}
 					</>
+				) : (
+					<p role="status">正在确认登录状态…</p>
 				)}
 			</main>
 		);
-	return <Workspace key={library.login} library={library} control={control} notice={notice} />;
+	return (
+		<Workspace
+			key={account?.id || 0}
+			library={library || DEMO}
+			control={control}
+			notice={notice}
+			leave={account ? leave : null}
+		/>
+	);
 }
-
 /** 账号隔离本地标记，按稳定的 GitHub 节点 ID 保留改名后的记录。 */
 function Workspace({
+	leave,
 	library,
 	control,
 	notice,
 }: {
+	leave: React.ReactNode;
 	library: Library;
 	control: React.ReactNode;
 	notice: React.ReactNode;
 }) {
-	const key = "starfolio:" + library.login;
-	const [marks, setMarks] = useState<Marks>(() => JSON.parse(localStorage.getItem(key) || "{}"));
+	const demo = library.id === 0;
+	const key = "starfolio:v2:" + library.id;
+	const [marks, setMarks] = useState<Marks>(
+		() => JSON.parse(localStorage.getItem(key) || "null") || (demo ? DEMO_MARKS : {}),
+	);
 	const [storageError, setStorageError] = useState(false);
 	const [dark, setDark] = useState(localStorage.getItem("theme") === "dark");
 	const [list, setList] = useState(localStorage.getItem("view") === "list");
@@ -298,11 +382,12 @@ function Workspace({
 					))}
 				</nav>
 				<div className="account">
-					<Avatar name={library.login} src={library.avatar} />
+					{demo ? <Emblem /> : <Avatar name={library.login} src={library.avatar} />}
 					<div>
 						<b>{library.login}</b>
-						<small>GitHub</small>
+						<small>{demo ? "未登录" : "GitHub"}</small>
 					</div>
+					{leave}
 					<Button aria-label={dark ? "切换浅色" : "切换深色"} variant="plain" onClick={() => setDark(!dark)}>
 						{dark ? <Sun /> : <Moon />}
 					</Button>
@@ -326,15 +411,19 @@ function Workspace({
 						/>
 						{!query && <kbd>⌘ K</kbd>}
 					</div>
-					<span className="stamp">
-						{new Date(library.syncedAt).toLocaleString("zh-CN", {
-							month: "numeric",
-							day: "numeric",
-							hour: "2-digit",
-							minute: "2-digit",
-						})}{" "}
-						已同步
-					</span>
+					{demo ? (
+						<span className="sample">示例数据</span>
+					) : (
+						<span className="stamp">
+							{new Date(library.syncedAt).toLocaleString("zh-CN", {
+								month: "numeric",
+								day: "numeric",
+								hour: "2-digit",
+								minute: "2-digit",
+							})}{" "}
+							已同步
+						</span>
+					)}
 					{control}
 					<Button
 						className="mobile-theme"
@@ -344,6 +433,7 @@ function Workspace({
 					>
 						{dark ? <Sun /> : <Moon />}
 					</Button>
+					<div className="mobile-leave">{leave}</div>
 				</header>
 				{notice}
 				{warning}
@@ -351,6 +441,7 @@ function Workspace({
 					跳过热力图，直接查看仓库
 				</a>
 				<Activity
+					demo={demo}
 					items={items}
 					today={today}
 					date={date}
