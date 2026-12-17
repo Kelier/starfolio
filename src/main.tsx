@@ -1,7 +1,8 @@
 import { Button, Select, Modal } from "./ui";
 import { demoLibrary, DEMO_MARKS } from "./demo";
-import { Github, ChevronDown, FileUp, Download } from "lucide-react";
-import { fetchStars, ImportError, username } from "./github";
+import { Github, ChevronDown } from "lucide-react";
+import { ImportError, MissingAccount, username } from "./public";
+import { analyze } from "./online";
 import "./theme.css";
 import {
 	Search,
@@ -32,7 +33,6 @@ import {
 	type Mark,
 	type Marks,
 } from "./catalog";
-import { readBackup, downloadBackup } from "./backup";
 import { savedLibrary, cachedLibrary } from "./storage";
 import type { Library } from "./types";
 import "./style.css";
@@ -53,27 +53,52 @@ function options(title: string, values: string[]) {
 }
 
 const DEMO = demoLibrary();
+const TARGET = new URLSearchParams(location.search).get("user")?.trim() || "";
+
+/** 地址只包含公开账号，分类、搜索关键词和备注保留在本地。 */
+function setAccountUrl(library: Library) {
+	const url = new URL(location.href);
+	if (library.id) url.searchParams.set("user", library.login);
+	else url.searchParams.delete("user");
+	history.replaceState(null, "", url);
+	document.title = library.id ? "@" + library.login + " · Starfolio" : "Starfolio · GitHub 收藏";
+}
 
 /** 仅在所有分页成功后替换当前收藏，失败或取消时保留原来的工作区。 */
 function App() {
 	const [library, setLibrary] = useState<Library>();
 	const [open, setOpen] = useState(false);
-	const [draft, setDraft] = useState("");
+	const [draft, setDraft] = useState(TARGET);
 	const [progress, setProgress] = useState("");
 	const [error, setError] = useState("");
 	const [notice, setNotice] = useState("");
 	const [saving, setSaving] = useState(false);
-	const picker = useRef<HTMLInputElement>(null);
+	const initial = useRef(true);
 	const controller = useRef<AbortController | null>(null);
 	useEffect(() => {
 		void (async () => {
+			let latest: Library | null = null;
 			try {
-				setLibrary((await savedLibrary()) || DEMO);
+				latest = await savedLibrary();
 			} catch {
-				setLibrary(DEMO);
+				/* 浏览器禁用缓存时可直接分析。 */
 			}
+			setLibrary(latest ?? DEMO);
 		})();
 	}, []);
+	useEffect(() => {
+		if (!library || !initial.current) return;
+		initial.current = false;
+		if (
+			TARGET &&
+			(!library.id ||
+				library.login.toLowerCase() !== TARGET.toLowerCase() ||
+				Date.now() - Date.parse(library.syncedAt) > 600000)
+		) {
+			setOpen(true);
+			void run();
+		} else if (library.id) setAccountUrl(library);
+	}, [library]);
 	useEffect(() => {
 		if (!notice) return;
 		const timer = setTimeout(() => setNotice(""), 4000);
@@ -81,64 +106,79 @@ function App() {
 	}, [notice]);
 	const demo = !library?.id;
 
-	/** 同一个导入任务可被取消，缓存提交期间不再响应重复操作。 */
-	async function run(refresh = false, file?: File) {
+	/** 同一个分析任务可被取消，缓存提交期间不再响应重复操作。 */
+	async function run(refresh = false) {
 		if (!library || controller.current || saving) return;
 		const task = new AbortController();
 		controller.current = task;
 		setError("");
 		setNotice("");
-		setProgress(file ? "正在读取文件…" : "正在查找 GitHub 账号…");
+		setProgress("正在读取公开 Stars…");
 		try {
-			let cached: Library | null = null;
-			if (!refresh && !file) {
-				const login = username(draft);
-				if (login.toLowerCase() === library.login.toLowerCase() && !demo) cached = library;
-				else {
-					try {
-						cached = await cachedLibrary(login);
-					} catch {
-						/* 本地缓存不可用时仍可在线导入。 */
-					}
+			const login = username(refresh ? library.login : draft);
+			let next: Library;
+			let cached = false;
+			try {
+				next = await analyze(
+					login,
+					task.signal,
+					(text) => {
+						if (controller.current === task) setProgress(text);
+					},
+					refresh ? library.id : undefined,
+				);
+			} catch (error) {
+				if (
+					refresh ||
+					task.signal.aborted ||
+					error instanceof MissingAccount ||
+					login.toLowerCase() === library.login.toLowerCase()
+				)
+					throw error;
+				// 仅在无法完成在线查询时展示相同账号上次已完成的结果。
+				let previous: Library | null = null;
+				try {
+					previous = await cachedLibrary(login);
+				} catch {
+					/* 保留原始查询错误。 */
 				}
+				if (!previous) throw error;
+				next = previous;
+				cached = true;
 			}
-			if (task.signal.aborted) return;
-			const next = file
-				? await readBackup(file)
-				: (cached ??
-					(await fetchStars(
-						refresh ? library.login : draft,
-						task.signal,
-						(text) => {
-							if (controller.current === task) setProgress(text);
-						},
-						refresh ? library.id : undefined,
-					)));
 			if (task.signal.aborted) return;
 			setSaving(true);
 			setProgress("正在保存…");
 			let saved = true;
 			try {
-				await savedLibrary(next, !!cached);
+				await savedLibrary(next, cached);
 			} catch {
 				saved = false;
 			}
 			setLibrary(next);
+			setAccountUrl(next);
 			setDraft("");
 			setOpen(false);
 			if (next.id !== library.id) window.scrollTo(0, 0);
-			if (saved && cached) setNotice("已打开 @" + next.login + " 的本机收藏，点刷新可获取最新数据。");
+			if (cached)
+				setError(
+					"在线更新失败，正在显示 @" +
+						next.login +
+						" 于 " +
+						new Date(next.syncedAt).toLocaleString("zh-CN") +
+						" 的分析结果。",
+				);
 			else if (saved)
 				setNotice(
 					"@" +
 						next.login +
 						" · 已" +
-						(refresh ? "刷新" : "导入") +
+						(refresh ? "刷新" : "分析") +
 						" " +
 						next.repos.length.toLocaleString() +
 						" 个仓库",
 				);
-			else setError("当前浏览器无法保存收藏，本次导入仅在当前页面有效。");
+			else setError("当前浏览器无法保存收藏，本次结果仅在当前页面有效。");
 		} catch (err) {
 			if (!task.signal.aborted)
 				setError(err instanceof ImportError ? err.message : "读取失败，请检查网络后重试。");
@@ -151,13 +191,14 @@ function App() {
 		}
 	}
 
-	/** 清除本机所有账号的快照和未完成进度，备注及回顾状态仍按账号保存。 */
+	/** 回到示例，保留各账号上次完整结果与本地标记。 */
 	async function showDemo() {
 		if (controller.current || saving) return;
 		setSaving(true);
 		try {
 			await savedLibrary(null);
 			setLibrary(DEMO);
+			setAccountUrl(DEMO);
 			setDraft("");
 			setError("");
 			setOpen(false);
@@ -169,10 +210,11 @@ function App() {
 		}
 	}
 
-	/** 关闭导入窗口时保留输入内容，进度中的请求一并取消。 */
+	/** 关闭分析窗口时保留输入内容，进度中的请求一并取消。 */
 	function close() {
 		if (saving) return;
 		controller.current?.abort();
+		if (library) setAccountUrl(library);
 		setError("");
 		setOpen(false);
 	}
@@ -203,8 +245,8 @@ function App() {
 				className={demo ? "import-button inverse" : "switch-account"}
 				variant="plain"
 				disabled={!!progress || saving}
-				aria-label={demo ? "导入我的 Stars" : "切换账号"}
-				title={demo ? "导入我的 Stars" : "切换账号 · @" + library.login}
+				aria-label={demo ? "分析 GitHub 账号" : "切换账号"}
+				title={demo ? "分析 GitHub 账号" : "切换账号 · @" + library.login}
 				onClick={() => {
 					setError("");
 					setNotice("");
@@ -214,8 +256,8 @@ function App() {
 				{demo ? (
 					<>
 						<Github />
-						<span>导入我的 Stars</span>
-						<b>导入</b>
+						<span>分析 GitHub 账号</span>
+						<b>分析</b>
 					</>
 				) : (
 					<>
@@ -250,7 +292,7 @@ function App() {
 		<>
 			<Workspace key={library.id} library={library} control={control} notice={!open && feedback} />
 			{open && (
-				<Modal title={demo ? "导入我的 Stars" : "切换账号"} onClose={close}>
+				<Modal title={demo ? "分析 GitHub 账号" : "切换账号"} onClose={close}>
 					<form
 						className="import-form"
 						onSubmit={(e) => {
@@ -265,30 +307,20 @@ function App() {
 								<Button
 									variant="plain"
 									size="xs"
-									leadingIcon={<Download />}
-									disabled={!!progress || saving}
-									onClick={() => downloadBackup(library)}
-									title="仅导出公开收藏，不含备注和回顾记录"
-								>
-									导出文件
-								</Button>
-								<Button
-									variant="plain"
-									size="xs"
 									onClick={showDemo}
 									disabled={!!progress || saving}
-									title="移除所有本机收藏快照和导入进度，保留备注和回顾记录"
+									title="保留本机分析记录，返回示例"
 								>
 									返回示例
 								</Button>
 							</div>
 						)}
-						<label htmlFor="profile">GitHub 用户名或个人主页链接</label>
+						<label htmlFor="profile">GitHub 主页链接或用户名</label>
 						<input
 							id="profile"
 							autoFocus
 							value={draft}
-							placeholder="octocat 或 https://github.com/octocat"
+							placeholder="https://github.com/octocat"
 							spellCheck={false}
 							autoCapitalize="none"
 							autoCorrect="off"
@@ -301,38 +333,17 @@ function App() {
 								setError("");
 							}}
 						/>
-						<p id="import-help">只读取公开收藏，优先打开本机缓存。也可导入 Starfolio 导出的 JSON 文件。</p>
+						<p id="import-help">自动分类公开 Stars，查看收藏趋势和近期更新。</p>
 						{feedback}
 						<div className="import-actions">
-							<input
-								ref={picker}
-								type="file"
-								hidden
-								accept=".json,application/json"
-								onChange={(e) => {
-									const file = e.currentTarget.files?.[0];
-									e.currentTarget.value = "";
-									if (file) void run(false, file);
-								}}
-							/>
-							{!progress && (
-								<Button
-									variant="outline"
-									disabled={saving}
-									leadingIcon={<FileUp />}
-									onClick={() => picker.current?.click()}
-								>
-									导入文件
-								</Button>
-							)}
 							{progress ? (
 								<Button disabled={saving} onClick={() => controller.current?.abort()}>
-									取消导入
+									取消分析
 								</Button>
 							) : (
 								<button className="sf-button inverse" type="submit" disabled={!draft.trim() || saving}>
 									<Github />
-									导入 Stars
+									开始分析
 								</button>
 							)}
 						</div>
@@ -530,7 +541,7 @@ function Workspace({
 								hour: "2-digit",
 								minute: "2-digit",
 							})}{" "}
-							已同步
+							的数据
 						</span>
 					)}
 					{control}
@@ -549,7 +560,7 @@ function Workspace({
 					跳过热力图，直接查看仓库
 				</a>
 				<Activity
-					demo={demo}
+					login={demo ? undefined : library.login}
 					items={items}
 					today={today}
 					date={date}
@@ -644,9 +655,15 @@ function Workspace({
 									? "点击仓库右上角的书签，加入稍后看"
 									: scope === "已回顾"
 										? "在仓库详情中标记已回顾"
-										: "这里还没有收藏"}
+										: !demo && !items.length
+											? "这个账号没有可见的公开收藏"
+											: "这里还没有收藏"}
 						</h3>
-						<Button onClick={() => filter(DEFAULTS)}>查看全部收藏</Button>
+						{!demo && !items.length ? (
+							<p>账号可能隐藏了收藏，或尚未标星任何仓库。</p>
+						) : (
+							<Button onClick={() => filter(DEFAULTS)}>查看全部收藏</Button>
+						)}
 					</div>
 				)}
 				{result.length > limit && (

@@ -1246,3 +1246,14 @@ article footer {
 		padding-inline: 10px;
 	}
 }
+.eyebrow span {
+	max-width: 195px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	overflow: hidden;
+}
+@media (max-width: 600px) {
+	.eyebrow span {
+		max-width: min(40vw, 180px);
+	}
+}

@@ -1,76 +1,23 @@
 import { checkpoint, type Checkpoint } from "./storage";
-import { mapRepo, type Star } from "./repo";
-import type { Account, Library, Repo } from "./types";
-
-export class ImportError extends Error {}
-
-/** 只提取用户标识，始终由程序构造 GitHub API 地址。 */
-export function username(input: string): string {
-	const value = input.trim();
-	const profile = value.match(/^(?:https?:\/\/)?(?:www\.)?github\.com\/([a-z0-9-]+)\/?(?:[?#].*)?$/i);
-	const login = profile?.[1] ?? value.replace(/^@/, "");
-	if (login.length > 39 || !/^([a-z0-9]+-)*[a-z0-9]+$/i.test(login))
-		throw new ImportError("请输入 GitHub 用户名或个人主页链接。");
-	return login;
-}
-
-const COOLDOWN_KEY = "starfolio:retryAt";
+import type { Library, Repo } from "./types";
+import { ImportError, RateLimit, username, page, profile, type Source } from "./public";
+export { ImportError, username } from "./public";
 const DAY_MS = 86400000;
+const COOLDOWN_KEY = "starfolio:retryAt";
 
-/** 遇到共享网络限流时，本机所有账号暂停在线请求，仍可使用本地文件。 */
-function limited(until: number) {
-	const time = new Date(until).toLocaleTimeString("zh-CN", { hour12: false });
-	return new ImportError("GitHub 暂时限制了请求，" + time + " 后可重试。也可导入本地文件。");
-}
-
-/** 浏览器禁用本地存储时仍可正常发起请求。 */
-function checkLimit() {
+/** 本机直连限流时仍允许访问线上服务及其共享缓存。 */
+async function directProfile(login: string, signal: AbortSignal) {
 	let until = 0;
 	try {
 		until = Number(localStorage.getItem(COOLDOWN_KEY));
 	} catch {
-		return;
+		/* 浏览器可能禁用存储。 */
 	}
-	if (until > Date.now()) throw limited(until);
+	if (until > Date.now()) throw new RateLimit(until);
+	return await profile(login, signal);
 }
 
-/** 匿名读取公开数据，提示限额恢复时间。 */
-async function request(path: string, signal: AbortSignal) {
-	const res = await fetch("https://api.github.com" + path, {
-		signal: AbortSignal.any([signal, AbortSignal.timeout(35000)]),
-		credentials: "omit",
-		cache: "no-store",
-		headers: {
-			Accept: path.includes("/starred?") ? "application/vnd.github.star+json" : "application/vnd.github+json",
-		},
-	});
-	if (res.status === 404) throw new ImportError("找不到此账号，请检查用户名。");
-	if (res.status === 429 || res.status === 403) {
-		const retry = res.headers.get("retry-after");
-		const remaining = res.headers.get("x-ratelimit-remaining");
-		if (res.status === 403 && remaining !== "0" && !retry) {
-			const body = await res.text();
-			if (body && !/rate limit/i.test(body))
-				throw new ImportError("GitHub 拒绝了本次请求，请确认账号是否公开。");
-		}
-		const reset = Number(res.headers.get("x-ratelimit-reset")) * 1000;
-		const delay = retry
-			? Number.isFinite(Number(retry))
-				? Date.now() + Number(retry) * 1000
-				: Date.parse(retry)
-			: 0;
-		const until = Math.max(remaining === "0" || remaining === null ? reset || 0 : 0, delay || 0);
-		const retryAt = until > Date.now() ? until : Date.now() + 60000;
-		try {
-			localStorage.setItem(COOLDOWN_KEY, String(retryAt));
-		} catch {
-			/* 存储不可用时仍显示本次错误。 */
-		}
-		throw limited(retryAt);
-	}
-	if (!res.ok) throw new ImportError("GitHub 暂时无法响应，请稍后重试。");
-	return res;
-}
+const DIRECT: Source = { profile: directProfile, page };
 
 /** 仅在分页边界一致时复用旧数据，防止新增或取消收藏后发生错位。 */
 function unchanged(previous: Repo[], current: Repo[]) {
@@ -87,17 +34,27 @@ export async function fetchStars(
 	progress: (text: string) => void,
 	expectedId?: number,
 	save: typeof checkpoint = checkpoint,
+	source: Source = DIRECT,
 ): Promise<Library> {
 	const login = username(input);
-	checkLimit();
-	const profile = await request("/users/" + login, signal);
-	const user = await profile.json();
-	if (!Number.isSafeInteger(user.id) || !user.login || !user.avatar_url)
-		throw new ImportError("无法识别该账号。");
-	if (expectedId !== undefined && user.id !== expectedId)
-		throw new ImportError("用户名对应的账号已变更，请重新导入。");
-	const account: Account = { id: user.id, login: user.login, avatar: user.avatar_url };
-
+	/** 直连额度独立于线上服务，只在浏览器本地记录。 */
+	async function read<T>(result: Promise<T>) {
+		try {
+			return await result;
+		} catch (error) {
+			if (source === DIRECT && error instanceof RateLimit) {
+				try {
+					localStorage.setItem(COOLDOWN_KEY, String(error.until));
+				} catch {
+					/* 仍报告当前限流时间。 */
+				}
+			}
+			throw error;
+		}
+	}
+	const account = await read(source.profile(login, signal));
+	if (expectedId !== undefined && account.id !== expectedId)
+		throw new ImportError("用户名对应的账号已变更，请重新分析。");
 	/** 缓存写入失败时继续在线读取，避免存储配额影响正常使用。 */
 	async function persist(value?: Checkpoint | null) {
 		try {
@@ -115,21 +72,15 @@ export async function fetchStars(
 	try {
 		for (let page = 1; page <= total; page++) {
 			signal.throwIfAborted();
-			const res = await request(
-				"/users/" + encodeURIComponent(account.login) + "/starred?per_page=100&page=" + page,
-				signal,
-			);
-			const link = res.headers.get("link") || "";
-			if (page === 1) total = Number(link.match(/[?&]page=(\d+)[^>]*>; rel="last"/)?.[1] || 1);
-			const entries: Star[] = await res.json();
-			if (page === total && link.includes('rel="next"')) total++;
+			const { repos: current, last, more } = await read(source.page(account, page, signal));
+			if (page === 1) total = last;
+			if (page === total && more) total++;
 			if (
-				!Array.isArray(entries) ||
-				(page < total && entries.length !== 100) ||
-				(page > 1 && !entries.length)
+				(page < total && (current.length !== 100 || !more)) ||
+				(page > 1 && !current.length) ||
+				current.length > 100
 			)
 				throw new ImportError("收藏列表不完整，请重试。");
-			const current = entries.map(mapRepo);
 			// 恢复前重新核对第一页和上次保存的最后一页，中间已完成的页无需再次请求。
 			if (
 				page === 1 &&
@@ -144,21 +95,21 @@ export async function fetchStars(
 				for (const repo of [...current, ...prior.repos.slice(100, -100)]) repos.set(repo.id, repo);
 				boundary = prior.repos.slice(-100);
 				page = savedCount / 100 - 1;
-				progress("继续导入 · 正在核对第 " + (page + 1) + " 页");
+				progress("继续分析 · 正在核对第 " + (page + 1) + " 页");
 				continue;
 			} else if (page === 1 && prior) {
 				await persist(null);
 			} else if (boundary && !unchanged(boundary, current)) {
 				await persist(null);
 				savedCount = 0;
-				throw new ImportError("收藏已变化，已清除旧进度，请重新导入。");
+				throw new ImportError("收藏已变化，已清除旧进度，请重新分析。");
 			}
 			boundary = undefined;
 			for (const repo of current) {
 				if (repos.has(repo.id)) {
 					await persist(null);
 					savedCount = 0;
-					throw new ImportError("导入过程中收藏发生了变化，请重试。");
+					throw new ImportError("分析过程中收藏发生了变化，请重试。");
 				}
 				repos.set(repo.id, repo);
 			}

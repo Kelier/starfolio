@@ -31,23 +31,22 @@ async function access<T>(
 	});
 }
 
-/** 完整快照与当前账号一并提交，返回示例时一并清除所有本地快照和进度。 */
+/** 完整快照与当前账号一并提交，返回示例时仅移除当前账号指针。 */
 export async function savedLibrary(next?: Library | null, fromCache = false) {
 	return await access<Library>("latest", next, (store) => {
-		if (next === null) store.clear();
-		else if (next) {
+		if (next) {
 			store.put(next, "complete:" + next.login.toLowerCase());
 			if (!fromCache) store.delete("partial:" + next.id);
 		}
 	});
 }
 
-/** 只用于手动打开已导入的账号，主动刷新时始终向 GitHub 核对账号。 */
+/** 只用于手动打开已分析的账号，主动刷新时始终向 GitHub 核对账号。 */
 export async function cachedLibrary(login: string) {
 	return await access<Library>("complete:" + login.toLowerCase());
 }
 
-/** 使用不变的账号 ID 隔离未完成的导入。 */
+/** 使用不变的账号 ID 隔离未完成的分析。 */
 export async function checkpoint(id: number, next?: Checkpoint | null) {
 	return await access<Checkpoint>("partial:" + id, next);
 }

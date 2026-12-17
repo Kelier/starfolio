@@ -40,6 +40,8 @@ test.each([
 	" @octocat ",
 	"https://github.com/octocat",
 	"github.com/octocat/",
+	"https://github.com/stars/octocat",
+	"https://github.com/octocat?tab=stars",
 	"https://www.github.com/octocat?tab=stars",
 ])("从 %s 提取用户名", (value) => {
 	expect(username(value)).toBe("octocat");
@@ -77,7 +79,7 @@ test("匿名按顺序读取所有分页，保留账号 ID 及收藏时间", asyn
 	expect(result.repos[100].starredAt).toBe(STAR.starred_at);
 	expect(progress).toHaveBeenCalledTimes(2);
 });
-test("空收藏也是有效的导入结果", async () => {
+test("空收藏也是有效的分析结果", async () => {
 	jest
 		.spyOn(global, "fetch")
 		.mockResolvedValueOnce(Response.json(PROFILE))
@@ -109,16 +111,21 @@ test("只允许公开仓库", () => {
 function pages() {
 	const second = FIRST.map((item) => ({ ...item, repo: { ...item.repo, node_id: "b" + item.repo.node_id } }));
 	const third = FIRST.map((item) => ({ ...item, repo: { ...item.repo, node_id: "c" + item.repo.node_id } }));
+	const nextLink = {
+		headers: { Link: '<https://api.github.com/user/720/starred?per_page=100&page=4>; rel="next"' },
+	};
 	const firstPage = () =>
 		Response.json(FIRST, {
-			headers: { Link: '<https://api.github.com/user/720/starred?per_page=100&page=4>; rel="last"' },
+			headers: {
+				Link: '<https://api.github.com/user/720/starred?per_page=100&page=2>; rel="next", <https://api.github.com/user/720/starred?per_page=100&page=4>; rel="last"',
+			},
 		});
 	const request = jest
 		.spyOn(global, "fetch")
 		.mockResolvedValueOnce(Response.json(PROFILE))
 		.mockResolvedValueOnce(firstPage())
-		.mockResolvedValueOnce(Response.json(second))
-		.mockResolvedValueOnce(Response.json(third))
+		.mockResolvedValueOnce(Response.json(second, nextLink))
+		.mockResolvedValueOnce(Response.json(third, nextLink))
 		.mockRejectedValueOnce(new Error("网络中断"))
 		.mockResolvedValueOnce(Response.json(PROFILE))
 		.mockResolvedValueOnce(firstPage());
@@ -129,13 +136,13 @@ function pages() {
 		if (next !== undefined) partial = next;
 		return partial;
 	}
-	return { request, save, second, third };
+	return { request, save, second, third, nextLink };
 }
 
 test("中断后核对首尾页，跳过中间页并保留顺序", async () => {
-	const { request, save, third, second } = pages();
+	const { request, save, third, second, nextLink } = pages();
 	await expect(fetchStars("octocat", signal, jest.fn(), undefined, save)).rejects.toThrow("已保存 300");
-	request.mockResolvedValueOnce(Response.json(third)).mockResolvedValueOnce(Response.json([STAR]));
+	request.mockResolvedValueOnce(Response.json(third, nextLink)).mockResolvedValueOnce(Response.json([STAR]));
 	const library = await fetchStars("octocat", signal, jest.fn(), undefined, save);
 	expect(library.repos).toEqual([...FIRST, ...second, ...third, STAR].map(mapRepo));
 	expect(request.mock.calls.slice(6).map(([url]) => new URL(String(url)).searchParams.get("page"))).toEqual([
@@ -146,9 +153,9 @@ test("中断后核对首尾页，跳过中间页并保留顺序", async () => {
 });
 
 test("中断后若边界变化则清除进度，不能拼接两份不同的收藏", async () => {
-	const { request, save, third } = pages();
+	const { request, save, third, nextLink } = pages();
 	await expect(fetchStars("octocat", signal, jest.fn(), undefined, save)).rejects.toThrow("已保存 300");
-	request.mockResolvedValueOnce(Response.json(third.reverse()));
+	request.mockResolvedValueOnce(Response.json(third.reverse(), nextLink));
 	await expect(fetchStars("octocat", signal, jest.fn(), undefined, save)).rejects.toThrow("已变化");
 	expect(await save(PROFILE.id)).toBeNull();
 });
@@ -168,7 +175,7 @@ test("遵守重试时间，换账号也不会重复请求，到期后正常恢�
 			.mockResolvedValueOnce(new Response(null, { status: 429, headers: { "Retry-After": "90" } }))
 			.mockResolvedValueOnce(Response.json(PROFILE))
 			.mockResolvedValueOnce(Response.json([]));
-		await expect(fetchStars("octocat", signal, jest.fn())).rejects.toThrow("导入本地文件");
+		await expect(fetchStars("octocat", signal, jest.fn())).rejects.toThrow("暂时限制");
 		clock.mockReturnValue(now + 80000);
 		await expect(fetchStars("other", signal, jest.fn())).rejects.toThrow("暂时限制");
 		expect(request).toHaveBeenCalledTimes(1);

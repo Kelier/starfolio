@@ -23,14 +23,14 @@ export function Emblem() {
 
 /** 以周为列，点击有收藏的日期可回到当时保存的仓库。 */
 export function Activity({
-	demo,
+	login,
 	items,
 	today,
 	date,
 	choose,
 	scope,
 }: {
-	demo: boolean;
+	login?: string;
 	items: Item[];
 	today: number;
 	date: number;
@@ -48,7 +48,7 @@ export function Activity({
 		<section className="activity" aria-label="全部收藏统计">
 			<div className="summary">
 				<div className="eyebrow">
-					<Star /> {demo ? "示例收藏" : "收藏仓库"}
+					<Star /> {login ? <span title={"@" + login}>@{login}</span> : "示例收藏"}
 				</div>
 				<strong>{items.length.toLocaleString("en-US")}</strong>
 				<div className="metrics">
