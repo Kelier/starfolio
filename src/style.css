@@ -1225,3 +1225,24 @@ article footer {
 		font-size: 12px;
 	}
 }
+.current-profile > span:not(.avatar) {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+.current-profile button {
+	flex-shrink: 0;
+}
+@media (max-width: 420px) {
+	.current-profile {
+		gap: 5px;
+	}
+	.current-profile button.sf-button {
+		padding-inline: 4px;
+	}
+	.import-actions button.sf-button {
+		padding-inline: 10px;
+	}
+}

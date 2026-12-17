@@ -1,7 +1,7 @@
 import { Button, Select, Modal } from "./ui";
 import { demoLibrary, DEMO_MARKS } from "./demo";
-import { Github, ChevronDown } from "lucide-react";
-import { fetchStars, ImportError } from "./github";
+import { Github, ChevronDown, FileUp, Download } from "lucide-react";
+import { fetchStars, ImportError, username } from "./github";
 import "./theme.css";
 import {
 	Search,
@@ -32,7 +32,8 @@ import {
 	type Mark,
 	type Marks,
 } from "./catalog";
-import { savedLibrary } from "./storage";
+import { readBackup, downloadBackup } from "./backup";
+import { savedLibrary, cachedLibrary } from "./storage";
 import type { Library } from "./types";
 import "./style.css";
 
@@ -62,6 +63,7 @@ function App() {
 	const [error, setError] = useState("");
 	const [notice, setNotice] = useState("");
 	const [saving, setSaving] = useState(false);
+	const picker = useRef<HTMLInputElement>(null);
 	const controller = useRef<AbortController | null>(null);
 	useEffect(() => {
 		void (async () => {
@@ -80,28 +82,44 @@ function App() {
 	const demo = !library?.id;
 
 	/** 同一个导入任务可被取消，缓存提交期间不再响应重复操作。 */
-	async function run(refresh = false) {
+	async function run(refresh = false, file?: File) {
 		if (!library || controller.current || saving) return;
 		const task = new AbortController();
 		controller.current = task;
 		setError("");
 		setNotice("");
-		setProgress("正在查找 GitHub 账号…");
+		setProgress(file ? "正在读取文件…" : "正在查找 GitHub 账号…");
 		try {
-			const next = await fetchStars(
-				refresh ? library.login : draft,
-				task.signal,
-				(text) => {
-					if (controller.current === task) setProgress(text);
-				},
-				refresh ? library.id : undefined,
-			);
+			let cached: Library | null = null;
+			if (!refresh && !file) {
+				const login = username(draft);
+				if (login.toLowerCase() === library.login.toLowerCase() && !demo) cached = library;
+				else {
+					try {
+						cached = await cachedLibrary(login);
+					} catch {
+						/* 本地缓存不可用时仍可在线导入。 */
+					}
+				}
+			}
+			if (task.signal.aborted) return;
+			const next = file
+				? await readBackup(file)
+				: (cached ??
+					(await fetchStars(
+						refresh ? library.login : draft,
+						task.signal,
+						(text) => {
+							if (controller.current === task) setProgress(text);
+						},
+						refresh ? library.id : undefined,
+					)));
 			if (task.signal.aborted) return;
 			setSaving(true);
 			setProgress("正在保存…");
 			let saved = true;
 			try {
-				await savedLibrary(next);
+				await savedLibrary(next, !!cached);
 			} catch {
 				saved = false;
 			}
@@ -109,7 +127,8 @@ function App() {
 			setDraft("");
 			setOpen(false);
 			if (next.id !== library.id) window.scrollTo(0, 0);
-			if (saved)
+			if (saved && cached) setNotice("已打开 @" + next.login + " 的本机收藏，点刷新可获取最新数据。");
+			else if (saved)
 				setNotice(
 					"@" +
 						next.login +
@@ -132,7 +151,7 @@ function App() {
 		}
 	}
 
-	/** 只忘记当前导入的快照，备注及回顾状态仍按账号保存。 */
+	/** 清除本机所有账号的快照和未完成进度，备注及回顾状态仍按账号保存。 */
 	async function showDemo() {
 		if (controller.current || saving) return;
 		setSaving(true);
@@ -240,9 +259,29 @@ function App() {
 						}}
 					>
 						{!demo && (
-							<p className="current-profile">
-								<Avatar name={library.login} src={library.avatar} />@{library.login}
-							</p>
+							<div className="current-profile">
+								<Avatar name={library.login} src={library.avatar} />
+								<span>@{library.login}</span>
+								<Button
+									variant="plain"
+									size="xs"
+									leadingIcon={<Download />}
+									disabled={!!progress || saving}
+									onClick={() => downloadBackup(library)}
+									title="仅导出公开收藏，不含备注和回顾记录"
+								>
+									导出文件
+								</Button>
+								<Button
+									variant="plain"
+									size="xs"
+									onClick={showDemo}
+									disabled={!!progress || saving}
+									title="移除所有本机收藏快照和导入进度，保留备注和回顾记录"
+								>
+									返回示例
+								</Button>
+							</div>
 						)}
 						<label htmlFor="profile">GitHub 用户名或个人主页链接</label>
 						<input
@@ -262,17 +301,28 @@ function App() {
 								setError("");
 							}}
 						/>
-						<p id="import-help">只读取公开收藏，上次导入的账号会保存在此浏览器。</p>
+						<p id="import-help">只读取公开收藏，优先打开本机缓存。也可导入 Starfolio 导出的 JSON 文件。</p>
 						{feedback}
 						<div className="import-actions">
-							{!demo && !progress && (
+							<input
+								ref={picker}
+								type="file"
+								hidden
+								accept=".json,application/json"
+								onChange={(e) => {
+									const file = e.currentTarget.files?.[0];
+									e.currentTarget.value = "";
+									if (file) void run(false, file);
+								}}
+							/>
+							{!progress && (
 								<Button
-									variant="plain"
-									onClick={showDemo}
+									variant="outline"
 									disabled={saving}
-									title="移除本机收藏快照，保留备注和回顾记录"
+									leadingIcon={<FileUp />}
+									onClick={() => picker.current?.click()}
 								>
-									返回示例
+									导入文件
 								</Button>
 							)}
 							{progress ? (

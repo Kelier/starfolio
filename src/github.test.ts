@@ -1,3 +1,4 @@
+import type { Checkpoint } from "./storage";
 import { fetchStars, username } from "./github";
 import { mapRepo, type Star } from "./repo";
 
@@ -102,4 +103,79 @@ test("标明不存在的账号", async () => {
 test("只允许公开仓库", () => {
 	expect(() => mapRepo({ ...STAR, repo: { ...STAR.repo, private: true } })).toThrow();
 	expect(() => mapRepo({ ...STAR, repo: { ...STAR.repo, visibility: "internal" } })).toThrow();
+});
+
+/** 构造发生在多页大收藏之间的网络中断。 */
+function pages() {
+	const second = FIRST.map((item) => ({ ...item, repo: { ...item.repo, node_id: "b" + item.repo.node_id } }));
+	const third = FIRST.map((item) => ({ ...item, repo: { ...item.repo, node_id: "c" + item.repo.node_id } }));
+	const firstPage = () =>
+		Response.json(FIRST, {
+			headers: { Link: '<https://api.github.com/user/720/starred?per_page=100&page=4>; rel="last"' },
+		});
+	const request = jest
+		.spyOn(global, "fetch")
+		.mockResolvedValueOnce(Response.json(PROFILE))
+		.mockResolvedValueOnce(firstPage())
+		.mockResolvedValueOnce(Response.json(second))
+		.mockResolvedValueOnce(Response.json(third))
+		.mockRejectedValueOnce(new Error("网络中断"))
+		.mockResolvedValueOnce(Response.json(PROFILE))
+		.mockResolvedValueOnce(firstPage());
+	let partial: Checkpoint | null = null;
+	/** 模拟浏览器保存的进度。 */
+	async function save(id: number, next?: Checkpoint | null) {
+		if (id !== PROFILE.id) throw new Error("不能跨账号读取进度");
+		if (next !== undefined) partial = next;
+		return partial;
+	}
+	return { request, save, second, third };
+}
+
+test("中断后核对首尾页，跳过中间页并保留顺序", async () => {
+	const { request, save, third, second } = pages();
+	await expect(fetchStars("octocat", signal, jest.fn(), undefined, save)).rejects.toThrow("已保存 300");
+	request.mockResolvedValueOnce(Response.json(third)).mockResolvedValueOnce(Response.json([STAR]));
+	const library = await fetchStars("octocat", signal, jest.fn(), undefined, save);
+	expect(library.repos).toEqual([...FIRST, ...second, ...third, STAR].map(mapRepo));
+	expect(request.mock.calls.slice(6).map(([url]) => new URL(String(url)).searchParams.get("page"))).toEqual([
+		"1",
+		"3",
+		"4",
+	]);
+});
+
+test("中断后若边界变化则清除进度，不能拼接两份不同的收藏", async () => {
+	const { request, save, third } = pages();
+	await expect(fetchStars("octocat", signal, jest.fn(), undefined, save)).rejects.toThrow("已保存 300");
+	request.mockResolvedValueOnce(Response.json(third.reverse()));
+	await expect(fetchStars("octocat", signal, jest.fn(), undefined, save)).rejects.toThrow("已变化");
+	expect(await save(PROFILE.id)).toBeNull();
+});
+
+test("遵守重试时间，换账号也不会重复请求，到期后正常恢复", async () => {
+	const descriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+	const memory = new Map();
+	Object.defineProperty(globalThis, "localStorage", {
+		value: { getItem: memory.get.bind(memory), setItem: memory.set.bind(memory) },
+		configurable: true,
+	});
+	try {
+		const now = Date.now();
+		const clock = jest.spyOn(Date, "now").mockReturnValue(now);
+		const request = jest
+			.spyOn(global, "fetch")
+			.mockResolvedValueOnce(new Response(null, { status: 429, headers: { "Retry-After": "90" } }))
+			.mockResolvedValueOnce(Response.json(PROFILE))
+			.mockResolvedValueOnce(Response.json([]));
+		await expect(fetchStars("octocat", signal, jest.fn())).rejects.toThrow("导入本地文件");
+		clock.mockReturnValue(now + 80000);
+		await expect(fetchStars("other", signal, jest.fn())).rejects.toThrow("暂时限制");
+		expect(request).toHaveBeenCalledTimes(1);
+		clock.mockReturnValue(now + 91000);
+		expect((await fetchStars("octocat", signal, jest.fn())).repos).toEqual([]);
+	} finally {
+		if (descriptor) Object.defineProperty(globalThis, "localStorage", descriptor);
+		else Reflect.deleteProperty(globalThis, "localStorage");
+	}
 });
