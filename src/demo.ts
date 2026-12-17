@@ -1,6 +1,46 @@
 import type { Marks } from "./catalog";
 import type { Library } from "./types";
 
+// 用公开组织或作者 ID 取头像，避免组织页面返回通用占位图。
+const AVATARS: Record<string, number> = {
+	vercel: 14985020,
+	mrdoob: 97088,
+	openai: 14957082,
+	"remotion-dev": 85344006,
+	ollama: 151674099,
+	excalidraw: 59452120,
+	anthropics: 76263028,
+	vuejs: 6128107,
+	"n8n-io": 45487711,
+	blender: 52924476,
+	godotengine: 6318500,
+	microsoft: 6154722,
+	supabase: 54469796,
+	sindresorhus: 170270,
+	"Adobe-CEP": 7475984,
+	"shadcn-ui": 139895814,
+	obsidianmd: 65011256,
+	FFmpeg: 729418,
+	github: 9919,
+	grafana: 7195757,
+	OWASP: 155815,
+	facebook: 349478847,
+	pytorch: 21003710,
+	huggingface: 25720743,
+	"rust-lang": 5430905,
+	"umami-software": 105618662,
+	"Comfy-Org": 166579949,
+	denoland: 42048915,
+	modelcontextprotocol: 182288589,
+	freeCodeCamp: 9892522,
+	jupyter: 7388996,
+	vitejs: 65625612,
+	tailwindlabs: 67109815,
+	kubernetes: 13629408,
+	musescore: 380563,
+	elastic: 6764390,
+};
+
 // 固定的示例书架，仅演示交互。时间和统计数字不代表 GitHub 实时数据。
 const PROJECTS: [string, string, string, string, number][] = [
 	[
@@ -161,7 +201,7 @@ export function demoLibrary(): Library {
 						>
 					)[name] || null,
 			},
-			avatar: "https://avatars.githubusercontent.com/" + nameWithOwner.split("/")[0] + "?s=96",
+			avatar: "https://avatars.githubusercontent.com/u/" + AVATARS[nameWithOwner.split("/")[0]] + "?s=96",
 			isPrivate: false,
 			isArchived: false,
 			starredAt: ago(i < 8 ? [0, 0, 1, 2, 2, 2, 4, 6][i] : Math.round(8 + ((i - 8) / 27) ** 1.3 * 350)),

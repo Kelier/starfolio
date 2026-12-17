@@ -58,14 +58,18 @@ const AUTH_MESSAGES: Record<string, string> = {
 };
 const DEMO = demoLibrary();
 
+/** 授权回调只解析已知的错误类型，忽略其他链接参数。 */
+function authNotice() {
+	const value = new URLSearchParams(location.search).get("auth");
+	return value && Object.hasOwn(AUTH_MESSAGES, value) ? AUTH_MESSAGES[value] : "";
+}
+
 /** 页面首次加载、跨标签登录和从浏览器缓存返回时重新确认会话。 */
 function App() {
 	const [account, setAccount] = useState<Account | null | undefined>();
 	const [library, setLibrary] = useState<Library | null>(null);
 	const [progress, setProgress] = useState("");
-	const [error, setError] = useState(
-		AUTH_MESSAGES[new URLSearchParams(location.search).get("auth") || ""] || "",
-	);
+	const [error, setError] = useState(authNotice);
 	const [success, setSuccess] = useState(false);
 	const controller = useRef<AbortController | null>(null);
 	const current = useRef<number | null>(null);
@@ -207,7 +211,14 @@ function App() {
 			{error}
 			<Button
 				size="xs"
-				onClick={() => (error.startsWith("退出") ? logout() : account ? refresh(account) : check())}
+				onClick={() => {
+					if (error.startsWith("退出")) return void logout();
+					if (account) return void refresh(account);
+					if (Object.values(AUTH_MESSAGES).includes(error) || error.startsWith("登录状态"))
+						return location.assign("/api/login");
+					setError("");
+					void check();
+				}}
 			>
 				重试
 			</Button>
@@ -266,9 +277,14 @@ function Workspace({
 }) {
 	const demo = library.id === 0;
 	const key = "starfolio:v2:" + library.id;
-	const [marks, setMarks] = useState<Marks>(
-		() => JSON.parse(localStorage.getItem(key) || "null") || (demo ? DEMO_MARKS : {}),
-	);
+	const [marks, setMarks] = useState<Marks>(() => {
+		const defaults = demo ? DEMO_MARKS : {};
+		try {
+			return JSON.parse(localStorage.getItem(key) || "null") || defaults;
+		} catch {
+			return defaults;
+		}
+	});
 	const [storageError, setStorageError] = useState(false);
 	const [dark, setDark] = useState(localStorage.getItem("theme") === "dark");
 	const [list, setList] = useState(localStorage.getItem("view") === "list");
