@@ -1,7 +1,7 @@
-import { Button, Select } from "./ui";
+import { Button, Select, Modal } from "./ui";
 import { demoLibrary, DEMO_MARKS } from "./demo";
-import { Github, LogOut } from "lucide-react";
-import { fetchStars, session, SignedOut } from "./github";
+import { Github, ChevronDown } from "lucide-react";
+import { fetchStars, ImportError } from "./github";
 import "./theme.css";
 import {
 	Search,
@@ -32,7 +32,8 @@ import {
 	type Mark,
 	type Marks,
 } from "./catalog";
-import type { Account, Library } from "./types";
+import { savedLibrary } from "./storage";
+import type { Library } from "./types";
 import "./style.css";
 
 const PAGE = 36;
@@ -50,244 +51,254 @@ function options(title: string, values: string[]) {
 	];
 }
 
-const AUTH_MESSAGES: Record<string, string> = {
-	cancelled: "已取消 GitHub 授权，可以继续浏览示例。",
-	failed: "GitHub 授权未完成，请重试。",
-	expired: "授权已过期，请重新登录。",
-	setup: "本站尚未启用 GitHub 登录，目前展示示例收藏。",
-};
 const DEMO = demoLibrary();
 
-/** 授权回调只解析已知的错误类型，忽略其他链接参数。 */
-function authNotice() {
-	const value = new URLSearchParams(location.search).get("auth");
-	return value && Object.hasOwn(AUTH_MESSAGES, value) ? AUTH_MESSAGES[value] : "";
-}
-
-/** 页面首次加载、跨标签登录和从浏览器缓存返回时重新确认会话。 */
+/** 仅在所有分页成功后替换当前收藏，失败或取消时保留原来的工作区。 */
 function App() {
-	const [account, setAccount] = useState<Account | null | undefined>();
-	const [configured, setConfigured] = useState<boolean | null>(null);
-	const [library, setLibrary] = useState<Library | null>(null);
+	const [library, setLibrary] = useState<Library>();
+	const [open, setOpen] = useState(false);
+	const [draft, setDraft] = useState("");
 	const [progress, setProgress] = useState("");
-	const [error, setError] = useState(authNotice);
-	const [success, setSuccess] = useState(false);
+	const [error, setError] = useState("");
+	const [notice, setNotice] = useState("");
+	const [saving, setSaving] = useState(false);
 	const controller = useRef<AbortController | null>(null);
-	const current = useRef<number | null>(null);
-	const revision = useRef(0);
 	useEffect(() => {
-		if (!success) return;
-		const timer = setTimeout(() => setSuccess(false), 3000);
+		void (async () => {
+			try {
+				setLibrary((await savedLibrary()) || DEMO);
+			} catch {
+				setLibrary(DEMO);
+			}
+		})();
+	}, []);
+	useEffect(() => {
+		if (!notice) return;
+		const timer = setTimeout(() => setNotice(""), 4000);
 		return () => clearTimeout(timer);
-	}, [success]);
+	}, [notice]);
+	const demo = !library?.id;
 
-	/** 切换账号时立即丢弃旧列表和未完成的同步。 */
-	function clear() {
-		controller.current?.abort();
-		controller.current = null;
-		current.current = null;
-		setAccount(null);
-		setLibrary(null);
-		setProgress("");
-		setSuccess(false);
-	}
-
-	/** 每轮只接受当前账号的完整同步结果。 */
-	async function refresh(user: Account) {
-		if (controller.current) {
-			controller.current.abort();
-			return;
-		}
+	/** 同一个导入任务可被取消，缓存提交期间不再响应重复操作。 */
+	async function run(refresh = false) {
+		if (!library || controller.current || saving) return;
 		const task = new AbortController();
 		controller.current = task;
-		setProgress("正在读取");
 		setError("");
-		setSuccess(false);
+		setNotice("");
+		setProgress("正在查找 GitHub 账号…");
 		try {
-			const next = await fetchStars(user, task.signal, (text) => {
-				if (controller.current === task) setProgress(text);
-			});
-			if (controller.current !== task) return;
+			const next = await fetchStars(
+				refresh ? library.login : draft,
+				task.signal,
+				(text) => {
+					if (controller.current === task) setProgress(text);
+				},
+				refresh ? library.id : undefined,
+			);
+			if (task.signal.aborted) return;
+			setSaving(true);
+			setProgress("正在保存…");
+			let saved = true;
+			try {
+				await savedLibrary(next);
+			} catch {
+				saved = false;
+			}
 			setLibrary(next);
-			setSuccess(true);
+			setDraft("");
+			setOpen(false);
+			if (next.id !== library.id) window.scrollTo(0, 0);
+			if (saved)
+				setNotice(
+					"@" +
+						next.login +
+						" · 已" +
+						(refresh ? "刷新" : "导入") +
+						" " +
+						next.repos.length.toLocaleString() +
+						" 个仓库",
+				);
+			else setError("当前浏览器无法保存收藏，本次导入仅在当前页面有效。");
 		} catch (err) {
-			if (controller.current !== task) return;
-			if (err instanceof SignedOut) {
-				clear();
-				setError("登录状态已变更，请重新登录。");
-			} else
-				setError(task.signal.aborted ? "已取消同步。" : "读取收藏失败，请检查网络或 GitHub 授权并重试。");
+			if (!task.signal.aborted)
+				setError(err instanceof ImportError ? err.message : "读取失败，请检查网络后重试。");
 		} finally {
 			if (controller.current === task) {
 				controller.current = null;
+				setSaving(false);
 				setProgress("");
 			}
 		}
 	}
 
-	/** 只有服务端确认过的账号才可以触发收藏加载。 */
-	async function check() {
-		const version = ++revision.current;
+	/** 只忘记当前导入的快照，备注及回顾状态仍按账号保存。 */
+	async function showDemo() {
+		if (controller.current || saving) return;
+		setSaving(true);
 		try {
-			const { configured: enabled, account: user } = await session();
-			if (version !== revision.current) return;
-			setConfigured(enabled);
-			setError((prev) => (prev === AUTH_MESSAGES.setup || prev.startsWith("暂时无法确认") ? "" : prev));
-			if (!user) {
-				clear();
-				return;
-			}
-			if (current.current === user.id) return;
-			clear();
-			current.current = user.id;
-			setAccount(user);
-			await refresh(user);
+			await savedLibrary(null);
+			setLibrary(DEMO);
+			setDraft("");
+			setError("");
+			setOpen(false);
+			window.scrollTo(0, 0);
 		} catch {
-			if (version !== revision.current) return;
-			clear();
-			setConfigured(null);
-			setError("暂时无法确认登录状态，请稍后重试。");
+			setError("无法清除浏览器缓存，请稍后再试。");
+		} finally {
+			setSaving(false);
 		}
 	}
-	useEffect(() => {
-		if (location.search.includes("auth=")) history.replaceState(null, "", location.pathname);
-		const visible = () => {
-			if (!document.hidden) void check();
-		};
-		const restore = (e: PageTransitionEvent) => {
-			if (e.persisted) void check();
-		};
-		const changed = (e: StorageEvent) => {
-			if (e.key === "starfolio:logout") {
-				revision.current++;
-				clear();
-			}
-		};
-		void check();
-		document.addEventListener("visibilitychange", visible);
-		window.addEventListener("pageshow", restore);
-		window.addEventListener("storage", changed);
-		const timer = setInterval(visible, 300000);
-		return () => {
-			clearInterval(timer);
-			document.removeEventListener("visibilitychange", visible);
-			window.removeEventListener("pageshow", restore);
-			window.removeEventListener("storage", changed);
-		};
-	}, []);
-	/** 退出时取消请求并通知其他同源页面。 */
-	async function logout() {
-		revision.current++;
-		clear();
+
+	/** 关闭导入窗口时保留输入内容，进度中的请求一并取消。 */
+	function close() {
+		if (saving) return;
+		controller.current?.abort();
 		setError("");
-		try {
-			const response = await fetch("/api/logout", { method: "POST", headers: { "X-Starfolio": "logout" } });
-			if (!response.ok) throw new Error();
-			localStorage.setItem("starfolio:logout", String(Date.now()));
-		} catch {
-			setError("退出未完成，请检查网络后重试。");
-		}
+		setOpen(false);
 	}
-	// 部署刚启用登录时，已打开的示例页也能获得可用入口。
-	useEffect(() => {
-		if (configured !== false) return;
-		const timer = setInterval(() => {
-			if (!document.hidden) void check();
-		}, 30000);
-		return () => clearInterval(timer);
-	}, [configured]);
-	const leave = (
-		<Button className="leave" variant="plain" aria-label="退出登录" title="退出登录" onClick={logout}>
-			<LogOut />
-		</Button>
-	);
-	const control = account ? (
-		<Button
-			className="sync"
-			aria-label={progress ? "取消同步" : "同步 GitHub"}
-			variant="outline"
-			onClick={() => refresh(account)}
-			leadingIcon={progress ? <Close /> : <Refresh />}
-		>
-			<span>{progress ? "取消" : "同步"}</span>
-		</Button>
-	) : !configured ? (
-		<span className="auth-status" role="status">
-			<Github aria-hidden />
-			{configured === false ? "登录尚未启用" : "登录暂不可用"}
-		</span>
-	) : (
-		<a href="/api/login" className="sf-button inverse sign-in" aria-label="用 GitHub 登录">
-			<Github />
-			<span>用 GitHub 登录</span>
-			<b>登录</b>
-		</a>
-	);
-	const notice = error ? (
-		<div role="alert">
-			{error}
+	if (!library)
+		return (
+			<main className="welcome">
+				<Emblem />
+				<p role="status">正在读取收藏…</p>
+			</main>
+		);
+
+	const control = (
+		<>
+			{!demo && (
+				<Button
+					className="sync"
+					variant="outline"
+					disabled={saving}
+					aria-label={progress ? "取消刷新" : "刷新收藏"}
+					title={progress ? "取消刷新" : "刷新收藏"}
+					onClick={() => (progress ? controller.current?.abort() : void run(true))}
+					leadingIcon={progress ? <Close /> : <Refresh />}
+				>
+					<span>{progress ? "取消" : "刷新"}</span>
+				</Button>
+			)}
 			<Button
-				size="xs"
+				className={demo ? "import-button inverse" : "switch-account"}
+				variant="plain"
+				disabled={!!progress || saving}
+				aria-label={demo ? "导入我的 Stars" : "切换账号"}
+				title={demo ? "导入我的 Stars" : "切换账号 · @" + library.login}
 				onClick={() => {
-					if (error.startsWith("退出")) return void logout();
-					if (account) return void refresh(account);
-					if (configured && (Object.values(AUTH_MESSAGES).includes(error) || error.startsWith("登录状态")))
-						return location.assign("/api/login");
 					setError("");
-					void check();
+					setNotice("");
+					setOpen(true);
 				}}
 			>
-				重试
+				{demo ? (
+					<>
+						<Github />
+						<span>导入我的 Stars</span>
+						<b>导入</b>
+					</>
+				) : (
+					<>
+						<Avatar name={library.login} src={library.avatar} />
+						<span>切换账号</span>
+						<ChevronDown />
+					</>
+				)}
 			</Button>
+		</>
+	);
+
+	const feedback = progress ? (
+		<div className="sync-status" role="status">
+			{progress}
+		</div>
+	) : error ? (
+		<div role="alert">
+			{error}
 			<Button size="xs" variant="plain" aria-label="关闭提示" onClick={() => setError("")}>
 				<Close />
 			</Button>
 		</div>
-	) : progress ? (
-		<div className="sync-status" role="status">
-			正在同步 GitHub · {progress}
-		</div>
-	) : success && library ? (
+	) : notice ? (
 		<div className="undo" role="status">
 			<Done />
-			已同步 {library.repos.length} 个仓库
+			{notice}
 		</div>
 	) : null;
-	if (account === undefined || (account && !library))
-		return (
-			<main className="welcome">
-				<Emblem />
-				<h1>Starfolio</h1>
-				{account ? (
-					<>
-						<p>@{account.login} 的 GitHub 收藏</p>
-						{notice}
-						{control}
-						{leave}
-					</>
-				) : (
-					<p role="status">正在确认登录状态…</p>
-				)}
-			</main>
-		);
+
 	return (
-		<Workspace
-			key={account?.id || 0}
-			library={library || DEMO}
-			control={control}
-			notice={notice}
-			leave={account ? leave : null}
-		/>
+		<>
+			<Workspace key={library.id} library={library} control={control} notice={!open && feedback} />
+			{open && (
+				<Modal title={demo ? "导入我的 Stars" : "切换账号"} onClose={close}>
+					<form
+						className="import-form"
+						onSubmit={(e) => {
+							e.preventDefault();
+							void run();
+						}}
+					>
+						{!demo && (
+							<p className="current-profile">
+								<Avatar name={library.login} src={library.avatar} />@{library.login}
+							</p>
+						)}
+						<label htmlFor="profile">GitHub 用户名或个人主页链接</label>
+						<input
+							id="profile"
+							autoFocus
+							value={draft}
+							placeholder="octocat 或 https://github.com/octocat"
+							spellCheck={false}
+							autoCapitalize="none"
+							autoCorrect="off"
+							autoComplete="off"
+							readOnly={!!progress || saving}
+							aria-describedby="import-help"
+							aria-invalid={!!error}
+							onChange={(e) => {
+								setDraft(e.target.value);
+								setError("");
+							}}
+						/>
+						<p id="import-help">只读取公开收藏，上次导入的账号会保存在此浏览器。</p>
+						{feedback}
+						<div className="import-actions">
+							{!demo && !progress && (
+								<Button
+									variant="plain"
+									onClick={showDemo}
+									disabled={saving}
+									title="移除本机收藏快照，保留备注和回顾记录"
+								>
+									返回示例
+								</Button>
+							)}
+							{progress ? (
+								<Button disabled={saving} onClick={() => controller.current?.abort()}>
+									取消导入
+								</Button>
+							) : (
+								<button className="sf-button inverse" type="submit" disabled={!draft.trim() || saving}>
+									<Github />
+									导入 Stars
+								</button>
+							)}
+						</div>
+					</form>
+				</Modal>
+			)}
+		</>
 	);
 }
+
 /** 账号隔离本地标记，按稳定的 GitHub 节点 ID 保留改名后的记录。 */
 function Workspace({
-	leave,
 	library,
 	control,
 	notice,
 }: {
-	leave: React.ReactNode;
 	library: Library;
 	control: React.ReactNode;
 	notice: React.ReactNode;
@@ -303,8 +314,20 @@ function Workspace({
 		}
 	});
 	const [storageError, setStorageError] = useState(false);
-	const [dark, setDark] = useState(localStorage.getItem("theme") === "dark");
-	const [list, setList] = useState(localStorage.getItem("view") === "list");
+	const [dark, setDark] = useState(() => {
+		try {
+			return localStorage.getItem("theme") === "dark";
+		} catch {
+			return false;
+		}
+	});
+	const [list, setList] = useState(() => {
+		try {
+			return localStorage.getItem("view") === "list";
+		} catch {
+			return false;
+		}
+	});
 	const [filters, setFilters] = useState(DEFAULTS);
 	const [limit, setLimit] = useState(PAGE);
 	const [selected, setSelected] = useState("");
@@ -348,8 +371,12 @@ function Workspace({
 	];
 	useEffect(() => {
 		document.documentElement.dataset.theme = dark ? "dark" : "light";
-		localStorage.setItem("theme", dark ? "dark" : "light");
-		localStorage.setItem("view", list ? "list" : "grid");
+		try {
+			localStorage.setItem("theme", dark ? "dark" : "light");
+			localStorage.setItem("view", list ? "list" : "grid");
+		} catch {
+			/* 禁用存储时仍可切换当前页面视图。 */
+		}
 	}, [dark, list]);
 	useEffect(() => {
 		const timer = setInterval(() => setToday(dayOf(new Date())), 60000);
@@ -418,9 +445,8 @@ function Workspace({
 					{demo ? <Emblem /> : <Avatar name={library.login} src={library.avatar} />}
 					<div>
 						<b>{library.login}</b>
-						<small>{demo ? "未登录" : "GitHub"}</small>
+						<small>{demo ? "体验模式" : "公开收藏"}</small>
 					</div>
-					{leave}
 					<Button aria-label={dark ? "切换浅色" : "切换深色"} variant="plain" onClick={() => setDark(!dark)}>
 						{dark ? <Sun /> : <Moon />}
 					</Button>
@@ -466,7 +492,6 @@ function Workspace({
 					>
 						{dark ? <Sun /> : <Moon />}
 					</Button>
-					<div className="mobile-leave">{leave}</div>
 				</header>
 				{notice}
 				{warning}

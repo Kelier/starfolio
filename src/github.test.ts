@@ -1,120 +1,105 @@
-import { fetchStars, SignedOut, session } from "./github";
-import api from "../netlify/functions/api";
-import { randomBytes } from "node:crypto";
+import { fetchStars, username } from "./github";
+import { mapRepo, type Star } from "./repo";
 
-const BASE = "https://example.org";
-const ACCOUNT = { id: 12, login: "demo-user", avatar: "https://avatars.githubusercontent.com/u/12" };
+const PROFILE = { login: "Octocat", id: 720, avatar_url: "https://avatars.githubusercontent.com/u/720" };
+const STAR: Star = {
+	starred_at: "2026-12-17T01:00:00Z",
+	repo: {
+		node_id: "a",
+		full_name: "example/project",
+		visibility: "public",
+		private: false,
+		description: null,
+		owner: { avatar_url: PROFILE.avatar_url },
+		language: "TypeScript",
+		archived: false,
+		pushed_at: null,
+		topics: [],
+		stargazers_count: 99,
+		forks_count: 3,
+	},
+};
+const FIRST = Array.from({ length: 100 }, (_, i) => ({
+	...STAR,
+	repo: { ...STAR.repo, node_id: String(i) },
+}));
+const NEXT = {
+	headers: {
+		Link: '<https://api.github.com/user/720/starred?per_page=100&page=2>; rel="next", <https://api.github.com/user/720/starred?per_page=100&page=2>; rel="last"',
+	},
+};
 const signal = new AbortController().signal;
-const initial = process.env;
-beforeEach(() => {
-	process.env = {
-		...initial,
-		URL: BASE,
-		STARFOLIO_SESSION_KEY: randomBytes(32).toString("hex"),
-		STARFOLIO_CLIENT_SECRET: "fixture",
-		STARFOLIO_CLIENT_ID: "example",
-	};
-});
+
 afterEach(() => {
 	jest.restoreAllMocks();
-	process.env = initial;
 });
 
-/** 模拟 GitHub 同意授权及回调，客户端只能看见加密 Cookie。 */
-async function authorize() {
-	const login = await api(new Request(BASE + "/api/login"));
-	const target = new URL(login.headers.get("location")!);
-	expect(target.origin).toBe("https://github.com");
-	expect(target.searchParams.get("code_challenge_method")).toBe("S256");
-	const state = target.searchParams.get("state");
-	const cookie = login.headers.get("set-cookie")!.split(";")[0];
+test.each([
+	"octocat",
+	" @octocat ",
+	"https://github.com/octocat",
+	"github.com/octocat/",
+	"https://www.github.com/octocat?tab=stars",
+])("从 %s 提取用户名", (value) => {
+	expect(username(value)).toBe("octocat");
+});
+test.each([
+	"",
+	"-octocat",
+	"https://github.com/octocat/demo",
+	"https://github.com.evil.test/user",
+	"https://example.org/octocat",
+	"a--b",
+	"x".repeat(40),
+])("拒绝无效用户名和非个人主页 %s", (value) => {
+	expect(() => username(value)).toThrow("用户名");
+});
+test("匿名按顺序读取所有分页，保留账号 ID 及收藏时间", async () => {
 	const request = jest
 		.spyOn(global, "fetch")
-		.mockResolvedValueOnce(Response.json({ access_token: "test-fixture-only" }))
-		.mockResolvedValueOnce(Response.json(ACCOUNT));
-	const result = await api(
-		new Request(BASE + "/api/callback?code=fake&state=" + state, { headers: { cookie } }),
-	);
-	expect(result.headers.get("location")).toBe("/");
-	const session = result.headers.getSetCookie().find((c) => c.startsWith("__Host-starfolio-session="))!;
-	expect(session).toContain("HttpOnly");
-	expect(session).not.toContain("test-fixture-only");
-	return { cookie: session.split(";")[0], request };
-}
-
-test("未登录和无效会话无法读取任何仓库", async () => {
-	const spy = jest.spyOn(global, "fetch");
-	for (const cookie of ["", "__Host-starfolio-session=invalid"]) {
-		const res = await api(new Request(BASE + "/api/stars?page=1", { headers: { cookie } }));
-		expect(res.status).toBe(401);
-		expect(res.headers.get("cache-control")).toContain("no-store");
-	}
-	expect(spy).not.toHaveBeenCalled();
+		.mockResolvedValueOnce(Response.json(PROFILE))
+		.mockResolvedValueOnce(Response.json(FIRST, NEXT))
+		.mockResolvedValueOnce(Response.json([STAR]));
+	const progress = jest.fn();
+	const result = await fetchStars("https://github.com/octocat?tab=stars", signal, progress);
+	expect(request.mock.calls.map(([url]) => url)).toEqual([
+		"https://api.github.com/users/octocat",
+		"https://api.github.com/users/Octocat/starred?per_page=100&page=1",
+		"https://api.github.com/users/Octocat/starred?per_page=100&page=2",
+	]);
+	expect(request.mock.calls[1][1]).toMatchObject({
+		credentials: "omit",
+		headers: { Accept: "application/vnd.github.star+json" },
+	});
+	expect(result.repos).toHaveLength(101);
+	expect(result.id).toBe(PROFILE.id);
+	expect(result.repos[100].starredAt).toBe(STAR.starred_at);
+	expect(progress).toHaveBeenCalledTimes(2);
 });
-test("禁止伪造回调和跨站退出", async () => {
-	const res = await api(new Request(BASE + "/api/callback?code=fake&state=x"));
-	expect(res.headers.get("location")).toBe("/?auth=expired");
-	expect(
-		(
-			await api(
-				new Request(BASE + "/api/logout", {
-					method: "POST",
-					headers: { origin: "https://other.invalid", "x-starfolio": "logout" },
-				}),
-			)
-		).status,
-	).toBe(403);
-});
-test("会话绑定 GitHub 身份，分页接口拒绝账号混用并只访问当前用户", async () => {
-	const { cookie, request } = await authorize();
-	request.mockResolvedValueOnce(Response.json({ ...ACCOUNT, avatar_url: ACCOUNT.avatar }));
-	const me = await api(new Request(BASE + "/api/session", { headers: { cookie } }));
-	expect((await me.json()).account).toEqual(ACCOUNT);
-	const path = BASE + "/api/stars?page=1&login=other";
-	expect((await api(new Request(path, { headers: { cookie, "x-starfolio-account": "13" } }))).status).toBe(
-		409,
-	);
-	request.mockResolvedValueOnce(Response.json([]));
-	const response = await api(new Request(path, { headers: { cookie, "x-starfolio-account": "12" } }));
-	expect((await response.json()).repos).toEqual([]);
-	expect(request).toHaveBeenLastCalledWith(
-		"https://api.github.com/user/starred?per_page=100&page=1",
-		expect.anything(),
-	);
-	const exit = await api(
-		new Request(BASE + "/api/logout", { method: "POST", headers: { origin: BASE, "x-starfolio": "logout" } }),
-	);
-	expect(exit.headers.get("set-cookie")).toContain("__Host-starfolio-session=;");
-});
-test("撤销授权后清除 Cookie", async () => {
-	const { cookie, request } = await authorize();
-	request.mockResolvedValueOnce(new Response(null, { status: 401 }));
-	const res = await api(new Request(BASE + "/api/session", { headers: { cookie } }));
-	expect(res.status).toBe(401);
-	expect(res.headers.get("set-cookie")).toContain("Max-Age=0");
-});
-test("多页同步中账号变化时丢弃已读数据", async () => {
+test("空收藏也是有效的导入结果", async () => {
 	jest
 		.spyOn(global, "fetch")
-		.mockResolvedValueOnce(
-			Response.json({
-				accountId: 12,
-				repos: Array.from({ length: 100 }, (_, i) => ({ id: String(i) })),
-				more: true,
-				total: 2,
-			}),
-		)
-		.mockResolvedValueOnce(Response.json({ accountId: 19, repos: [], more: false, total: 2 }));
-	await expect(fetchStars(ACCOUNT, signal, () => {})).rejects.toThrow(SignedOut);
+		.mockResolvedValueOnce(Response.json(PROFILE))
+		.mockResolvedValueOnce(Response.json([]));
+	expect((await fetchStars("Octocat", signal, jest.fn())).repos).toEqual([]);
 });
-
-test("区分未配置登录和已启用但未登录的访客", async () => {
-	const request = jest.spyOn(global, "fetch");
-	const key = process.env.STARFOLIO_SESSION_KEY;
-	delete process.env.STARFOLIO_SESSION_KEY;
-	request.mockResolvedValueOnce(await api(new Request(BASE + "/api/session")));
-	expect(await session()).toEqual({ account: null, configured: false });
-	process.env.STARFOLIO_SESSION_KEY = key;
-	request.mockResolvedValueOnce(await api(new Request(BASE + "/api/session")));
-	expect(await session()).toEqual({ account: null, configured: true });
+test("刷新时阻止同名账号覆盖其他人的收藏", async () => {
+	jest.spyOn(global, "fetch").mockResolvedValueOnce(Response.json(PROFILE));
+	await expect(fetchStars("Octocat", signal, jest.fn(), 721)).rejects.toThrow("变更");
+});
+test("中途限流时不返回残缺的列表", async () => {
+	jest
+		.spyOn(global, "fetch")
+		.mockResolvedValueOnce(Response.json(PROFILE))
+		.mockResolvedValueOnce(Response.json(FIRST, NEXT))
+		.mockResolvedValueOnce(new Response(null, { status: 403 }));
+	await expect(fetchStars("octocat", signal, jest.fn())).rejects.toThrow("限制");
+});
+test("标明不存在的账号", async () => {
+	jest.spyOn(global, "fetch").mockResolvedValueOnce(new Response(null, { status: 404 }));
+	await expect(fetchStars("unknown", signal, jest.fn())).rejects.toThrow("找不到");
+});
+test("只允许公开仓库", () => {
+	expect(() => mapRepo({ ...STAR, repo: { ...STAR.repo, private: true } })).toThrow();
+	expect(() => mapRepo({ ...STAR, repo: { ...STAR.repo, visibility: "internal" } })).toThrow();
 });

@@ -1065,14 +1065,13 @@ article footer {
 		scroll-margin-top: 84px;
 	}
 }
-.sign-in {
+.import-button {
 	font-size: 14px;
 	font-weight: 550;
 	gap: 8px !important;
 	min-height: 40px;
 }
-.sign-in b,
-.mobile-leave {
+.import-button b {
 	display: none;
 }
 .sample {
@@ -1111,25 +1110,19 @@ article footer {
 	width: auto;
 }
 @media (max-width: 930px) {
-	.mobile-leave:not(:empty) {
-		display: flex;
-	}
-	.mobile-leave .sf-button {
-		padding: 0 3px;
-	}
 	.sample {
 		display: none;
 	}
 }
 @media (max-width: 700px) {
-	.sign-in span {
+	.import-button span {
 		display: none;
 	}
-	.sign-in b {
+	.import-button b {
 		display: block;
 		font-weight: 500;
 	}
-	.sign-in.sf-button {
+	.import-button.sf-button {
 		padding: 0 9px;
 	}
 	.mobile-brand {
@@ -1139,20 +1132,96 @@ article footer {
 		min-width: 0;
 	}
 }
-.auth-status {
-	display: inline-flex;
-	align-items: center;
-	gap: 6px;
-	white-space: nowrap;
-	color: var(--secondary);
+.sf-button:disabled {
+	opacity: 0.55;
+	cursor: default;
+}
+.sf-button.switch-account {
+	gap: 7px;
+	padding-inline: 6px;
 	font-size: 13px;
 }
-@media (max-width: 450px) {
-	.auth-status {
-		font-size: 12px;
+.switch-account .avatar,
+.current-profile .avatar {
+	width: 26px;
+	height: 26px;
+	border-radius: 50%;
+}
+.switch-account svg {
+	width: 15px;
+}
+.import-form {
+	display: grid;
+	gap: 10px;
+	min-width: 0;
+}
+.import-form label {
+	font-weight: 550;
+	color: var(--ink);
+}
+.import-form input {
+	width: 100%;
+	min-width: 0;
+	border: 1px solid var(--line);
+	padding: 12px;
+	border-radius: 11px;
+	background: var(--mist);
+	font-size: 16px;
+}
+.import-form input::placeholder {
+	font-size: 14px;
+	color: var(--muted);
+}
+.import-form #import-help {
+	font-size: 13px;
+}
+.import-form [role="alert"],
+.import-form .sync-status {
+	margin: 0;
+	border-radius: 10px;
+	justify-content: space-between;
+}
+.import-actions,
+.current-profile {
+	display: flex;
+	gap: 9px;
+	align-items: center;
+}
+.import-actions {
+	margin-top: 10px;
+}
+.import-actions button:last-child {
+	margin-left: auto;
+	height: 42px;
+	padding-inline: 18px;
+}
+.current-profile {
+	margin-bottom: 6px;
+	overflow-wrap: anywhere;
+}
+.sf-modal:has(.import-form) {
+	max-width: 455px;
+}
+@media (max-width: 930px) {
+	.switch-account span:not(.avatar) {
+		display: none;
 	}
-	.auth-status svg {
-		width: 15px;
-		height: 15px;
+	.switch-account.sf-button {
+		padding: 0;
+		gap: 2px;
+	}
+	header {
+		gap: 8px;
+	}
+}
+@media (max-width: 420px) {
+	.search .sf-input-form-input::placeholder {
+		font-size: 13px;
+	}
+	.switch-account svg {
+		display: none;
+	}
+	.import-form input::placeholder {
+		font-size: 12px;
 	}
 }

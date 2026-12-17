@@ -33,14 +33,15 @@ const COLORS: Record<string, string> = {
 	Java: "#b07219",
 };
 
-/** 只映射当前用户已授权的仓库展示字段。 */
+/** 仅允许公开仓库进入浏览器收藏库。 */
 export function mapRepo({ repo: r, starred_at }: Star): Repo {
-	if (!r.node_id || !starred_at) throw new Error("Invalid repository");
+	if (r.private !== false || r.visibility !== "public" || !r.node_id || !starred_at)
+		throw new Error("Invalid repository");
 	return {
 		id: r.node_id,
 		nameWithOwner: r.full_name,
 		description: r.description,
-		isPrivate: r.private || r.visibility !== "public",
+		isPrivate: false,
 		isArchived: r.archived,
 		pushedAt: r.pushed_at,
 		starredAt: starred_at,
