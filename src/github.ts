@@ -3,12 +3,15 @@ import type { Account, Library, Repo } from "./types";
 export class SignedOut extends Error {}
 
 /** 仅使用本站 HttpOnly 会话，浏览器不读取 GitHub 令牌。 */
-export async function session(signal?: AbortSignal): Promise<Account | null> {
+export async function session(
+	signal?: AbortSignal,
+): Promise<{ configured: boolean; account: Account | null }> {
 	const response = await fetch("/api/session", { signal, cache: "no-store" });
-	if (response.status === 401) return null;
+	if (response.status === 401) return { configured: true, account: null };
 	if (!response.ok) throw new Error("session");
-	const { account } = await response.json();
-	return account;
+	const { account, configured } = await response.json();
+	if (typeof configured !== "boolean") throw new Error("invalid session");
+	return { configured, account: configured ? account : null };
 }
 
 /** 跨账号、过期或被取消的请求都不能覆盖现有工作区。 */

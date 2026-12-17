@@ -1,4 +1,4 @@
-import { fetchStars, SignedOut } from "./github";
+import { fetchStars, SignedOut, session } from "./github";
 import api from "../netlify/functions/api";
 import { randomBytes } from "node:crypto";
 
@@ -106,4 +106,15 @@ test("多页同步中账号变化时丢弃已读数据", async () => {
 		)
 		.mockResolvedValueOnce(Response.json({ accountId: 19, repos: [], more: false, total: 2 }));
 	await expect(fetchStars(ACCOUNT, signal, () => {})).rejects.toThrow(SignedOut);
+});
+
+test("区分未配置登录和已启用但未登录的访客", async () => {
+	const request = jest.spyOn(global, "fetch");
+	const key = process.env.STARFOLIO_SESSION_KEY;
+	delete process.env.STARFOLIO_SESSION_KEY;
+	request.mockResolvedValueOnce(await api(new Request(BASE + "/api/session")));
+	expect(await session()).toEqual({ account: null, configured: false });
+	process.env.STARFOLIO_SESSION_KEY = key;
+	request.mockResolvedValueOnce(await api(new Request(BASE + "/api/session")));
+	expect(await session()).toEqual({ account: null, configured: true });
 });

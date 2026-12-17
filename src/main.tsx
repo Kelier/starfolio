@@ -54,7 +54,7 @@ const AUTH_MESSAGES: Record<string, string> = {
 	cancelled: "已取消 GitHub 授权，可以继续浏览示例。",
 	failed: "GitHub 授权未完成，请重试。",
 	expired: "授权已过期，请重新登录。",
-	setup: "GitHub 登录正在配置中，暂时可以浏览示例。",
+	setup: "本站尚未启用 GitHub 登录，目前展示示例收藏。",
 };
 const DEMO = demoLibrary();
 
@@ -67,6 +67,7 @@ function authNotice() {
 /** 页面首次加载、跨标签登录和从浏览器缓存返回时重新确认会话。 */
 function App() {
 	const [account, setAccount] = useState<Account | null | undefined>();
+	const [configured, setConfigured] = useState<boolean | null>(null);
 	const [library, setLibrary] = useState<Library | null>(null);
 	const [progress, setProgress] = useState("");
 	const [error, setError] = useState(authNotice);
@@ -128,8 +129,10 @@ function App() {
 	async function check() {
 		const version = ++revision.current;
 		try {
-			const user = await session();
+			const { configured: enabled, account: user } = await session();
 			if (version !== revision.current) return;
+			setConfigured(enabled);
+			setError((prev) => (prev === AUTH_MESSAGES.setup || prev.startsWith("暂时无法确认") ? "" : prev));
 			if (!user) {
 				clear();
 				return;
@@ -142,6 +145,7 @@ function App() {
 		} catch {
 			if (version !== revision.current) return;
 			clear();
+			setConfigured(null);
 			setError("暂时无法确认登录状态，请稍后重试。");
 		}
 	}
@@ -184,6 +188,14 @@ function App() {
 			setError("退出未完成，请检查网络后重试。");
 		}
 	}
+	// 部署刚启用登录时，已打开的示例页也能获得可用入口。
+	useEffect(() => {
+		if (configured !== false) return;
+		const timer = setInterval(() => {
+			if (!document.hidden) void check();
+		}, 30000);
+		return () => clearInterval(timer);
+	}, [configured]);
 	const leave = (
 		<Button className="leave" variant="plain" aria-label="退出登录" title="退出登录" onClick={logout}>
 			<LogOut />
@@ -199,6 +211,11 @@ function App() {
 		>
 			<span>{progress ? "取消" : "同步"}</span>
 		</Button>
+	) : !configured ? (
+		<span className="auth-status" role="status">
+			<Github aria-hidden />
+			{configured === false ? "登录尚未启用" : "登录暂不可用"}
+		</span>
 	) : (
 		<a href="/api/login" className="sf-button inverse sign-in" aria-label="用 GitHub 登录">
 			<Github />
@@ -214,7 +231,7 @@ function App() {
 				onClick={() => {
 					if (error.startsWith("退出")) return void logout();
 					if (account) return void refresh(account);
-					if (Object.values(AUTH_MESSAGES).includes(error) || error.startsWith("登录状态"))
+					if (configured && (Object.values(AUTH_MESSAGES).includes(error) || error.startsWith("登录状态")))
 						return location.assign("/api/login");
 					setError("");
 					void check();
