@@ -1,0 +1,36 @@
+import {
+	Film,
+	Puzzle as Game,
+	Box as Cube,
+	AudioLines as Audio,
+	PencilRuler as Design,
+	Shield,
+	Book as Office,
+	ChartColumn as Growth,
+	Sparkles as Agent,
+	FlaskConical as AI,
+	CodeXml as Web,
+	Cloud,
+	GraduationCap as Learn,
+	SquareTerminal as Code,
+	Folder,
+} from "lucide-react";
+import type { Category } from "./catalog";
+
+export const DOMAINS: Record<Category, [typeof Film, string]> = {
+	视频与剪辑: [Film, "coral"],
+	动画与三维: [Cube, "violet"],
+	设计与图像: [Design, "pink"],
+	音频与音乐: [Audio, "blue"],
+	游戏开发: [Game, "mint"],
+	"Agent 与自动化": [Agent, "violet"],
+	"AI 与数据": [AI, "blue"],
+	前端开发: [Web, "green"],
+	软件开发: [Code, "blue"],
+	运维与基础设施: [Cloud, "mint"],
+	网络安全: [Shield, "green"],
+	办公与知识: [Office, "yellow"],
+	营销与运营: [Growth, "coral"],
+	学习与资源: [Learn, "pink"],
+	待分类: [Folder, "yellow"],
+};
